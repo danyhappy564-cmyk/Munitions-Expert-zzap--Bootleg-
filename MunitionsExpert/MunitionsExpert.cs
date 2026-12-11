@@ -1,6 +1,7 @@
 using Comfort.Common;
 using EFT;
 using EFT.InventoryLogic;
+using Il2CppInterop.Runtime;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -37,17 +38,26 @@ internal static class ColorCache
     public static Color Get(ColorName name) => Cache.TryGetValue(name, out Color color) ? color : default;
 }
 
+// 게임의 항목 번호(EItemAttributeId) 뒤쪽 빈 번호를 쓴다
 internal enum EAmmoExtraAttributeId
 {
-    ArmorDamage, FragmentationChance, RicochetChance
+    ArmorDamage = 10001, FragmentationChance, RicochetChance
+}
+
+internal static class AttributeId
+{
+    public static Il2CppSystem.Enum ToGame(this EItemAttributeId id) =>
+        Il2CppSystem.Enum.ToObject(Il2CppType.Of<EItemAttributeId>(), (int)id).Cast<Il2CppSystem.Enum>();
+
+    public static Il2CppSystem.Enum ToGame(this EAmmoExtraAttributeId id) => ((EItemAttributeId)(int)id).ToGame();
 }
 
 internal static class IconCache
 {
-    private static readonly Dictionary<Enum, Sprite> Cache = [];
+    private static readonly Dictionary<int, Sprite> Cache = [];
     private static bool Loaded;
 
-    public static Sprite Get(Enum id)
+    public static Sprite Get(int id)
     {
         if (!Loaded)
             Load();
@@ -66,7 +76,7 @@ internal static class IconCache
         {
             try
             {
-                Cache[id] = LoadSprite(id.ToString());
+                Cache[(int)id] = LoadSprite(id.ToString());
             }
             catch (Exception ex)
             {
@@ -95,9 +105,15 @@ internal static class IconCache
             read += count;
         }
         Texture2D texture = new(2, 2, TextureFormat.RGBA32, false);
+#pragma warning disable P5017 // LoadImage는 배열을 읽기만 한다
         if (!texture.LoadImage(png))
+#pragma warning restore P5017
             throw new InvalidOperationException($"embedded resource {path} is not a readable PNG");
-        return Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), Vector2.zero);
+        // 화면이 바뀔 때 게임이 안 쓰는 그림으로 보고 지우지 않게 한다
+        texture.hideFlags = HideFlags.HideAndDontSave;
+        Sprite sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), Vector2.zero);
+        sprite.hideFlags = HideFlags.HideAndDontSave;
+        return sprite;
     }
 }
 
@@ -105,58 +121,58 @@ internal static class AmmoTemplateExtensions
 {
     public static void AddExtraAttributes(this AmmoTemplate instance)
     {
-        instance.SafelyAddQualityToList(new ItemAttribute(EAmmoExtraAttributeId.ArmorDamage)
+        instance.SafelyAddQualityToList(new ItemAttribute(EAmmoExtraAttributeId.ArmorDamage.ToGame())
         {
             Name = EAmmoExtraAttributeId.ArmorDamage.ToString(),
-            DisplayNameFunc = () => "Armor damage",
-            Base = () => instance.ArmorDamage,
-            StringValue = () => $"{instance.ArmorDamage}%",
-            DisplayType = () => EItemAttributeDisplayType.Compact,
+            DisplayNameFunc = (Func<string>)(() => "Armor damage"),
+            Base = (Func<float>)(() => instance.ArmorDamage),
+            StringValue = (Func<string>)(() => $"{instance.ArmorDamage}%"),
+            DisplayType = (Func<EItemAttributeDisplayType>)(() => EItemAttributeDisplayType.Compact),
         });
 
-        instance.SafelyAddQualityToList(new ItemAttribute(EItemAttributeId.DurabilityBurn)
+        instance.SafelyAddQualityToList(new ItemAttribute(EItemAttributeId.DurabilityBurn.ToGame())
         {
             Name = EItemAttributeId.DurabilityBurn.GetName(),
-            Base = () => instance.DurabilityBurnModificator - 1f,
-            StringValue = () => $"{(instance.DurabilityBurnModificator - 1f) * 100f:F1}%",
-            DisplayType = () => EItemAttributeDisplayType.Compact,
+            Base = (Func<float>)(() => instance.DurabilityBurnModificator - 1f),
+            StringValue = (Func<string>)(() => $"{(instance.DurabilityBurnModificator - 1f) * 100f:F1}%"),
+            DisplayType = (Func<EItemAttributeDisplayType>)(() => EItemAttributeDisplayType.Compact),
             LabelVariations = EItemAttributeLabelVariations.Colored,
             LessIsGood = true,
         });
 
-        instance.SafelyAddQualityToList(new ItemAttribute(EItemAttributeId.HeatFactor)
+        instance.SafelyAddQualityToList(new ItemAttribute(EItemAttributeId.HeatFactor.ToGame())
         {
             Name = EItemAttributeId.HeatFactor.GetName(),
-            Base = () => instance.HeatFactor - 1f,
-            StringValue = () => $"{(instance.HeatFactor - 1f) * 100f:F1}%",
-            DisplayType = () => EItemAttributeDisplayType.Compact,
+            Base = (Func<float>)(() => instance.HeatFactor - 1f),
+            StringValue = (Func<string>)(() => $"{(instance.HeatFactor - 1f) * 100f:F1}%"),
+            DisplayType = (Func<EItemAttributeDisplayType>)(() => EItemAttributeDisplayType.Compact),
             LabelVariations = EItemAttributeLabelVariations.Colored,
             LessIsGood = true,
         });
 
-        instance.SafelyAddQualityToList(new ItemAttribute(EAmmoExtraAttributeId.FragmentationChance)
+        instance.SafelyAddQualityToList(new ItemAttribute(EAmmoExtraAttributeId.FragmentationChance.ToGame())
         {
             Name = EAmmoExtraAttributeId.FragmentationChance.ToString(),
-            DisplayNameFunc = () => "Fragmentation chance",
-            Base = () => instance.FragmentationChance,
-            StringValue = () => $"{instance.FragmentationChance * 100f:F1}%",
-            DisplayType = () => EItemAttributeDisplayType.Compact,
+            DisplayNameFunc = (Func<string>)(() => "Fragmentation chance"),
+            Base = (Func<float>)(() => instance.FragmentationChance),
+            StringValue = (Func<string>)(() => $"{instance.FragmentationChance * 100f:F1}%"),
+            DisplayType = (Func<EItemAttributeDisplayType>)(() => EItemAttributeDisplayType.Compact),
         });
 
-        instance.SafelyAddQualityToList(new ItemAttribute(EAmmoExtraAttributeId.RicochetChance)
+        instance.SafelyAddQualityToList(new ItemAttribute(EAmmoExtraAttributeId.RicochetChance.ToGame())
         {
             Name = EAmmoExtraAttributeId.RicochetChance.ToString(),
-            DisplayNameFunc = () => "Ricochet chance",
-            Base = () => instance.RicochetChance,
-            StringValue = () => $"{(instance.RicochetChance * 100f):F1}%",
-            DisplayType = () => EItemAttributeDisplayType.Compact,
+            DisplayNameFunc = (Func<string>)(() => "Ricochet chance"),
+            Base = (Func<float>)(() => instance.RicochetChance),
+            StringValue = (Func<string>)(() => $"{(instance.RicochetChance * 100f):F1}%"),
+            DisplayType = (Func<EItemAttributeDisplayType>)(() => EItemAttributeDisplayType.Compact),
         });
 
-        instance.SafelyAddQualityToList(new ItemAttribute(EItemAttributeId.MalfMisfireChance)
+        instance.SafelyAddQualityToList(new ItemAttribute(EItemAttributeId.MalfMisfireChance.ToGame())
         {
             Name = EItemAttributeId.MalfMisfireChance.GetName(),
-            Base = () => instance.MalfMisfireChance,
-            StringValue = () =>
+            Base = (Func<float>)(() => instance.MalfMisfireChance),
+            StringValue = (Func<string>)(() =>
             {
                 float maxMalfMisfireChance = AmmoTemplate.MaxMalfMisfireChance;
                 int index = instance.MalfMisfireChance <= 0f ? 0
@@ -166,15 +182,15 @@ internal static class AmmoTemplateExtensions
                     : instance.MalfMisfireChance < 6f * maxMalfMisfireChance / 7f ? 4
                     : 5;
                 return AmmoTemplate.MalfChancesKeys[index].Localized();
-            },
-            DisplayType = () => EItemAttributeDisplayType.Compact,
+            }),
+            DisplayType = (Func<EItemAttributeDisplayType>)(() => EItemAttributeDisplayType.Compact),
         });
 
-        instance.SafelyAddQualityToList(new ItemAttribute(EItemAttributeId.MalfFeedChance)
+        instance.SafelyAddQualityToList(new ItemAttribute(EItemAttributeId.MalfFeedChance.ToGame())
         {
             Name = EItemAttributeId.MalfFeedChance.GetName(),
-            Base = () => instance.MalfFeedChance,
-            StringValue = () =>
+            Base = (Func<float>)(() => instance.MalfFeedChance),
+            StringValue = (Func<string>)(() =>
             {
                 float maxMalfFeedChance = AmmoTemplate.MaxMalfFeedChance;
                 int index = instance.MalfFeedChance <= 0f ? 0
@@ -184,8 +200,8 @@ internal static class AmmoTemplateExtensions
                     : instance.MalfFeedChance < 6f * maxMalfFeedChance / 7f ? 4
                     : 5;
                 return AmmoTemplate.MalfChancesKeys[index].Localized();
-            },
-            DisplayType = () => EItemAttributeDisplayType.Compact,
+            }),
+            DisplayType = (Func<EItemAttributeDisplayType>)(() => EItemAttributeDisplayType.Compact),
         });
     }
 

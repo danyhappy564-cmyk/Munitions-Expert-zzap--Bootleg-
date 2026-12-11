@@ -2,16 +2,17 @@ using Comfort.Common;
 using EFT;
 using EFT.InventoryLogic;
 using EFT.Settings;
-using SPT.Reflection.Utils;
+using SPTushonka.Reflection.Utils;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using UnityEngine;
 
 namespace IcyClawz.MagazineInspector;
 
 internal static class MagazineClassExtensions
 {
+    private const string MarkerName = "IcyClawz.LoadedAmmo";
+
     private static readonly Dictionary<string, string> DisplayNames = new()
     {
         ["ch"] = "上膛弹药",
@@ -32,45 +33,41 @@ internal static class MagazineClassExtensions
         ["tu"] = "Yüklü mühimmat",
     };
 
-    private static IEftSession _Session;
-    private static IEftSession Session => _Session ??= ClientAppUtils.GetMainApp().GetClientBackEndSession();
-
-    private static Profile ActiveProfile => InGameStatus.InRaid ? GamePlayerOwner.MyPlayer.Profile : Session.Profile;
+    private static Profile ActiveProfile =>
+        InGameStatus.InRaid ? GamePlayerOwner.MyPlayer.Profile : ClientAppUtils.GetClientApp().GetClientBackEndSession().Profile;
 
     public static void AddAmmoCountAttribute(this Magazine magazine)
     {
-        ItemAttribute attribute = magazine.Attributes.Find(attr => attr.Id is EItemAttributeId.MaxCount);
-        if (attribute is null)
+        ItemAttribute attribute = null;
+        for (int i = 0; i < magazine.Attributes.Count && attribute == null; i++)
+            if (magazine.Attributes[i].Id?.ToString() == nameof(EItemAttributeId.MaxCount))
+                attribute = magazine.Attributes[i];
+        if (attribute == null || attribute.Name == MarkerName)
             return;
-        attribute.DisplayNameFunc = () =>
+
+        attribute.Name = MarkerName;
+        attribute.DisplayNameFunc = (Func<string>)(() =>
         {
-            string language = Singleton<SettingsManager>.Instance?.Game?.Settings?.Language?.GetValue();
-            if (language is null || !DisplayNames.ContainsKey(language))
-                language = "en";
-            return DisplayNames[language];
-        };
-        attribute.Base = () =>
-        {
-            int? ammoCount = GetAmmoCount(magazine, ActiveProfile, out _);
-            return ammoCount ?? 0f;
-        };
-        attribute.StringValue = () =>
-        {
-            int? ammoCount = GetAmmoCount(magazine, ActiveProfile, out _);
-            return $"{ammoCount?.ToString() ?? "?"}/{magazine.MaxCount}";
-        };
-        attribute.FullStringValue = () =>
+            string language = Singleton<SettingsManager>.Instance?.Game?.Settings?.Language?.Value;
+            return language != null && DisplayNames.TryGetValue(language, out string name) ? name : DisplayNames["en"];
+        });
+        attribute.Base = (Func<float>)(() => GetAmmoCount(magazine, ActiveProfile, out _) ?? 0f);
+        attribute.StringValue = (Func<string>)(() => $"{GetAmmoCount(magazine, ActiveProfile, out _)?.ToString() ?? "?"}/{magazine.MaxCount}");
+        attribute.FullStringValue = (Func<string>)(() =>
         {
             int? ammoCount = GetAmmoCount(magazine, ActiveProfile, out bool magChecked);
-            return magChecked
-                ? string.Join(Environment.NewLine, magazine.Cartridges.Items.Reverse().Select(cartridge =>
-                {
-                    string count = ammoCount is not null ? cartridge.StackObjectsCount.ToString() : "?";
-                    string name = ActiveProfile.Examined(cartridge) ? cartridge.LocalizedName() : "Unknown item".Localized();
-                    return $"{count} × {name}";
-                }))
-                : "";
-        };
+            if (!magChecked)
+                return "";
+            // 먼저 나가는 탄(맨 위)부터 적는다
+            List<string> lines = [];
+            foreach (Item cartridge in magazine.Cartridges.Items.ToManagedList())
+            {
+                string count = ammoCount is not null ? cartridge.StackObjectsCount.ToString() : "?";
+                string name = ActiveProfile.Examined(cartridge) ? cartridge.LocalizedName() : "Unknown item".Localized();
+                lines.Insert(0, $"{count} × {name}");
+            }
+            return string.Join(Environment.NewLine, lines);
+        });
     }
 
     private static int? GetAmmoCount(Magazine magazine, Profile profile, out bool magChecked)
@@ -80,13 +77,15 @@ internal static class MagazineClassExtensions
             magChecked = true;
             return magazine.Count;
         }
-        magChecked = profile.CheckedMagazines.ContainsKey(magazine.Id);
+        magChecked = profile.IsCheckedMagazines(magazine.Id);
         if (!magChecked)
             return null;
-        bool equipped = profile.Inventory.Equipment.GetAllSlots().Any(slot => ReferenceEquals(slot.ContainedItem, magazine));
+        bool equipped = false;
+        foreach (Slot slot in profile.Inventory.Equipment.GetAllSlots().ToManagedList())
+            equipped |= Il2.Same(slot.ContainedItem, magazine);
         if (magazine.Count >= (equipped ? magazine.MaxCount - 1 : magazine.MaxCount))
             return magazine.Count;
-        int skill = Mathf.Max(profile.MagDrillsMastering, profile.CheckedMagazineSkillLevel(magazine.Id), magazine.CheckOverride);
+        int skill = Mathf.Max(Mathf.Max(profile.MagDrillsMastering, profile.CheckedMagazineSkillLevel(magazine.Id)), magazine.CheckOverride);
         return skill > 1 || (skill == 1 && magazine.MaxCount <= 10) ? magazine.Count : null;
     }
 }

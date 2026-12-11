@@ -1,60 +1,44 @@
 using BepInEx;
+using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
 using EFT;
 using EFT.InventoryLogic;
 using EFT.Trading;
-using SPT.Reflection.Patching;
+using EFT.UI;
+using HarmonyLib;
 using System.Reflection;
 
 namespace IcyClawz.ItemSellPrice;
 
-[BepInPlugin("com.IcyClawz.ItemSellPrice", "IcyClawz.ItemSellPrice", "1.7.0")]
-public class Plugin : BaseUnityPlugin
+[BepInPlugin("com.IcyClawz.ItemSellPrice", "IcyClawz.ItemSellPrice", "2.0.0")]
+[BepInDependency("com.sptushonka.core")]
+public class Plugin : BasePlugin
 {
-    private void Awake()
+    internal static ManualLogSource Logger { get; private set; }
+
+    public override void Load()
     {
+        Logger = Log;
         new TraderPatch().Enable();
-        new ItemPatch().Enable();
-        new AmmoItemPatch().Enable();
-        new ThrowWeapItemPatch().Enable();
+        new ItemSpecificationPanelPatch().Enable();
     }
 }
 
 internal class TraderPatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod() =>
-        typeof(Trader).GetConstructors()[0];
+        AccessTools.Constructor(typeof(Trader), [typeof(ITradingSession), typeof(Profile.TraderInfo)]);
 
     [PatchPostfix]
-    private static void PatchPostfix(ref Trader __instance) =>
-        __instance.UpdateSupplyData();
+    private static void PatchPostfix(Trader __instance) => __instance.UpdateSupplyData();
 }
 
-internal class ItemPatch : ModulePatch
+// 아이템 정보창을 열 때 그 아이템에만 판매 가격 항목을 붙인다(아이템을 만들 때마다 하지 않는다)
+internal class ItemSpecificationPanelPatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod() =>
-        typeof(Item).GetConstructors()[0];
+        AccessTools.Method(typeof(ItemSpecificationPanel), nameof(ItemSpecificationPanel.Show));
 
-    [PatchPostfix]
-    private static void PatchPostfix(ref Item __instance) =>
-        __instance.AddTraderOfferAttribute();
-}
-
-internal class AmmoItemPatch : ModulePatch
-{
-    protected override MethodBase GetTargetMethod() =>
-        typeof(Ammo).GetConstructors()[0];
-
-    [PatchPostfix]
-    private static void PatchPostfix(ref Ammo __instance) =>
-        __instance.AddTraderOfferAttribute();
-}
-
-internal class ThrowWeapItemPatch : ModulePatch
-{
-    protected override MethodBase GetTargetMethod() =>
-        typeof(ThrowWeap).GetConstructors()[0];
-
-    [PatchPostfix]
-    private static void PatchPostfix(ref ThrowWeap __instance) =>
-        __instance.AddTraderOfferAttribute();
+    [PatchPrefix]
+    private static void PatchPrefix(ItemContext itemContext) => itemContext?.Item?.AddTraderOfferAttribute();
 }

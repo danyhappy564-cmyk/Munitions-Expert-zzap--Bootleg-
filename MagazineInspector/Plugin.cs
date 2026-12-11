@@ -1,23 +1,26 @@
 using BepInEx;
+using BepInEx.Unity.IL2CPP;
 using EFT.InventoryLogic;
-using SPT.Reflection.Patching;
+using EFT.UI;
+using HarmonyLib;
 using System.Reflection;
 
 namespace IcyClawz.MagazineInspector;
 
-[BepInPlugin("com.IcyClawz.MagazineInspector", "IcyClawz.MagazineInspector", "1.7.0")]
-public class Plugin : BaseUnityPlugin
+[BepInPlugin("com.IcyClawz.MagazineInspector", "IcyClawz.MagazineInspector", "2.0.0")]
+[BepInDependency("com.sptushonka.core")]
+public class Plugin : BasePlugin
 {
-    private void Awake() =>
-        new MagazinePatch().Enable();
+    public override void Load() => new ItemSpecificationPanelPatch().Enable();
 }
 
-internal class MagazinePatch : ModulePatch
+// 아이템 정보창을 열 때 그 탄창의 "최대 장탄" 항목만 바꾼다(탄창을 만들 때마다 하지 않는다)
+internal class ItemSpecificationPanelPatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod() =>
-        typeof(Magazine).GetConstructors()[0];
+        AccessTools.Method(typeof(ItemSpecificationPanel), nameof(ItemSpecificationPanel.Show));
 
-    [PatchPostfix]
-    private static void PatchPostfix(ref Magazine __instance) =>
-        __instance.AddAmmoCountAttribute();
+    [PatchPrefix]
+    private static void PatchPrefix(ItemContext itemContext) =>
+        Il2.As<Magazine>(itemContext?.Item)?.AddAmmoCountAttribute();
 }

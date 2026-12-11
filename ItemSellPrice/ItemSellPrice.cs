@@ -3,42 +3,39 @@ using EFT;
 using EFT.InventoryLogic;
 using EFT.Settings;
 using EFT.Trading;
-using SPT.Reflection.Utils;
+using Il2CppInterop.Runtime;
+using SPTushonka.Reflection.Utils;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
-using UnityEngine;
 
 namespace IcyClawz.ItemSellPrice;
 
 internal static class TraderClassExtensions
 {
-    private static IEftSession _Session;
-    private static IEftSession Session => _Session ??= ClientAppUtils.GetMainApp().GetClientBackEndSession();
-
-    // SupplyData_0 on 4.0's TraderClass.
-    private static readonly FieldInfo SupplyDataField =
-        typeof(Trader).GetField("_supplyData", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-
-    public static SupplyData GetSupplyData(this Trader trader) =>
-        SupplyDataField.GetValue(trader) as SupplyData;
-
-    public static void SetSupplyData(this Trader trader, SupplyData supplyData) =>
-        SupplyDataField.SetValue(trader, supplyData);
-
     public static async void UpdateSupplyData(this Trader trader)
     {
-        Result<SupplyData> result = await Session.GetSupplyData(trader.Id);
-        if (result.Succeed)
-            trader.SetSupplyData(result.Value);
-        else
-            Debug.LogError("Failed to download supply data");
+        try
+        {
+            if (trader._supplyData != null)
+                return;
+            Result<SupplyData> result = await ClientAppUtils.GetClientApp().GetClientBackEndSession().GetSupplyData(trader.Id).AsManaged();
+            if (result.Succeed)
+                trader._supplyData = result.Value;
+            else
+                Plugin.Logger.LogError("Failed to download supply data");
+        }
+        catch (Exception exception)
+        {
+            Plugin.Logger.LogError(exception);
+        }
     }
 }
 
 internal static class ItemExtensions
 {
+    private const string MarkerName = "IcyClawz.SellPrice";
+
     private static readonly Dictionary<string, string[]> DisplayNames = new()
     {
         ["ch"] = ["售价（{0}）", "无法出售给商人"],
@@ -59,70 +56,82 @@ internal static class ItemExtensions
         ["tu"] = ["Satış fiyatı ({0})", "Tüccarlara satılamaz"],
     };
 
-    private static IEftSession _Session;
-    private static IEftSession Session => _Session ??= ClientAppUtils.GetMainApp().GetClientBackEndSession();
+    private static IEftSession Session => ClientAppUtils.GetClientApp().GetClientBackEndSession();
 
     public static void AddTraderOfferAttribute(this Item item)
     {
-        ItemAttribute attribute = new(EItemAttributeId.MoneySum)
+        var old = item.Attributes;
+        if (old == null)
+            return;
+        for (int i = 0; i < old.Count; i++)
+            if (old[i].Name == MarkerName)
+                return;
+
+        ItemAttribute attribute = new(Il2CppSystem.Enum.ToObject(Il2CppType.Of<EItemAttributeId>(), (int)EItemAttributeId.MoneySum).Cast<Il2CppSystem.Enum>())
         {
-            Name = EItemAttributeId.MoneySum.GetName(),
-            DisplayNameFunc = () =>
+            Name = MarkerName,
+            DisplayNameFunc = (Func<string>)(() =>
             {
-                string language = Singleton<SettingsManager>.Instance?.Game?.Settings?.Language?.GetValue();
+                string language = Singleton<SettingsManager>.Instance?.Game?.Settings?.Language?.Value;
                 if (language is null || !DisplayNames.ContainsKey(language))
                     language = "en";
                 TraderOffer offer = GetBestTraderOffer(item);
                 return offer is not null
                     ? string.Format(DisplayNames[language][0], offer.Name)
                     : DisplayNames[language][1];
-            },
-            Base = () =>
-            {
-                TraderOffer offer = GetBestTraderOffer(item);
-                return offer is not null ? offer.Price : 0.01f;
-            },
-            StringValue = () =>
+            }),
+            Base = (Func<float>)(() => GetBestTraderOffer(item)?.Price ?? 0.01f),
+            StringValue = (Func<string>)(() =>
             {
                 TraderOffer offer = GetBestTraderOffer(item);
                 return offer is not null
                     ? $"{offer.Currency} {offer.Price}" + (offer.Count > 1 ? $" ({offer.Count})" : "")
                     : "";
-            },
-            FullStringValue = () =>
-            {
-                IEnumerable<TraderOffer> offers = GetAllTraderOffers(item);
-                return offers.Any()
-                    ? string.Join(Environment.NewLine, offers.Select(offer => $"{offer.Name}: {offer.Currency} {offer.Price}"))
-                    : "";
-            },
-            DisplayType = () => EItemAttributeDisplayType.Compact,
+            }),
+            FullStringValue = (Func<string>)(() =>
+                string.Join(Environment.NewLine, GetAllTraderOffers(item).Select(offer => $"{offer.Name}: {offer.Currency} {offer.Price}"))),
+            DisplayType = (Func<EItemAttributeDisplayType>)(() => EItemAttributeDisplayType.Compact),
         };
-        item.Attributes = [attribute, .. item.Attributes];
+
+        // 탄약은 같은 종류끼리 목록 하나를 같이 쓰므로, 고치지 않고 새 목록으로 바꿔 단다.
+        // 무기는 첫 항목을 게임이 반동 갱신에 쓰므로 그 자리는 그대로 둔다
+        var attributes = new Il2CppSystem.Collections.Generic.List<ItemAttribute>();
+        int at = Il2.Is<Weapon>(item) && old.Count > 0 ? 1 : 0;
+        for (int i = 0; i < old.Count; i++)
+        {
+            if (i == at)
+                attributes.Add(attribute);
+            attributes.Add(old[i]);
+        }
+        if (old.Count <= at)
+            attributes.Add(attribute);
+        item.Attributes = attributes;
     }
 
-    private sealed class TraderOffer(string name, int price, string currency, double course, int count)
-    {
-        public string Name = name;
-        public int Price = price;
-        public string Currency = currency;
-        public double Course = course;
-        public int Count = count;
-    }
+    private sealed record TraderOffer(string Name, int Price, string Currency, double Course, int Count);
 
     private static TraderOffer GetTraderOffer(Item item, Trader trader)
     {
+        var courses = trader._supplyData?.CurrencyCourses;
+        if (courses == null)
+            return null;
+
         var price = trader.GetUserItemPrice(item);
-        return price.HasValue ? new(
+        if (price == null || !price.HasValue)
+            return null;
+
+        var value = price.Value;
+        MongoID currency = value.CurrencyId.Value;
+        return new TraderOffer(
             trader.LocalizedName,
-            price.Value.Amount,
-            CurrencyUtil.GetCurrencyCharById(price.Value.CurrencyId.Value),
-            trader.GetSupplyData().CurrencyCourses[price.Value.CurrencyId.Value],
+            value.Amount,
+            CurrencyUtil.GetCurrencyCharById(currency),
+            courses.TryGetValue(currency.ToString(), out double course) ? course : 1,
             item.StackObjectsCount
-        ) : null;
+        );
     }
 
-    private static IEnumerable<TraderOffer> GetAllTraderOffers(Item item)
+    private static List<TraderOffer> GetAllTraderOffers(Item item)
     {
         if (!Session.Profile.Examined(item))
             return [];
@@ -133,11 +142,12 @@ internal static class ItemExtensions
             item.StackObjectsCount = 1;
             item.UnlimitedCount = false;
         }
-        return Session.Traders
+        return Session.Traders.ToManagedList()
             .Where(trader => !trader.Settings.AvailableInRaid)
             .Select(trader => GetTraderOffer(item, trader))
             .Where(offer => offer is not null)
-            .OrderByDescending(offer => offer.Price * offer.Course);
+            .OrderByDescending(offer => offer.Price * offer.Course)
+            .ToList();
     }
 
     private static TraderOffer GetBestTraderOffer(Item item) =>

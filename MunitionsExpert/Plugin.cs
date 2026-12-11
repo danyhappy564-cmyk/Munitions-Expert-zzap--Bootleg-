@@ -1,33 +1,32 @@
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
 using EFT.HandBook;
 using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
-using SPT.Reflection.Patching;
+using HarmonyLib;
 using System;
-using System.Collections.Generic;
 using System.Reflection;
-using TMPro;
 using UnityEngine;
-using UnityEngine.UI;
 
 namespace IcyClawz.MunitionsExpert;
 
-[BepInPlugin("com.IcyClawz.MunitionsExpert", "IcyClawz.MunitionsExpert", "1.7.0")]
-public class Plugin : BaseUnityPlugin
+[BepInPlugin("com.IcyClawz.MunitionsExpert", "IcyClawz.MunitionsExpert", "2.0.0")]
+[BepInDependency("com.sptushonka.core")]
+public class Plugin : BasePlugin
 {
-    internal static ManualLogSource Log { get; private set; }
+    internal static new ManualLogSource Log { get; private set; }
 
     private static ConfigEntry<bool> ColorizeConfig { get; set; }
     private static ConfigEntry<ColorName>[] ArmorClassColorConfigs { get; set; }
     private static ConfigEntry<bool> FleaAmmoStatsConfig { get; set; }
     private static ConfigEntry<string> FleaAmmoStatsColorConfig { get; set; }
 
-    private void Awake()
+    public override void Load()
     {
-        Log = Logger;
+        Log = base.Log;
 
         const string SECTION = "Colorize Icon Backgrounds";
         ColorizeConfig = Config.Bind(SECTION, "", true, new ConfigurationManagerAttributes { Order = 7 });
@@ -51,11 +50,29 @@ public class Plugin : BaseUnityPlugin
                 "Hex color of the overlay text, the same format the game uses in its own labels.",
                 null, new ConfigurationManagerAttributes { Order = 0 }));
 
+        ColorizeConfig.SettingChanged += RefreshViews;
+        foreach (var entry in ArmorClassColorConfigs)
+            entry.SettingChanged += RefreshViews;
+
         new StaticIconsPatch().Enable();
         new AmmoTemplatePatch().Enable();
-        new ItemViewPatch().Enable();
+        new GridItemViewPatch().Enable();
+        new SelectableSlotItemViewPatch().Enable();
         new EntityIconPatch().Enable();
         new RagfairOfferItemViewPatch().Enable();
+    }
+
+    // 색 설정을 바꾸면 지금 열려 있는 칸도 다시 칠한다
+    private static void RefreshViews(object sender, EventArgs args)
+    {
+        foreach (GridItemView view in UnityEngine.Object.FindObjectsOfType<GridItemView>())
+        {
+            if (Il2.Is<Ammo>(view.Item))
+            {
+                view.UpdateStaticInfo();
+                view.UpdateInfo();
+            }
+        }
     }
 
     internal static bool Colorize => ColorizeConfig.Value;
@@ -74,67 +91,81 @@ public class Plugin : BaseUnityPlugin
 internal class StaticIconsPatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod() =>
-        typeof(StaticIcons).GetMethod("GetAttributeIcon", BindingFlags.Public | BindingFlags.Instance);
+        AccessTools.Method(typeof(StaticIcons), nameof(StaticIcons.GetAttributeIcon));
 
     [PatchPrefix]
-    private static bool PatchPrefix(ref Sprite __result, Enum id) =>
-        (__result = IconCache.Get(id)) is null;
+    private static bool PatchPrefix(ref Sprite __result, Il2CppSystem.Enum id)
+    {
+        Sprite sprite = id == null ? null : IconCache.Get(id.Unbox<int>());
+        if (sprite == null)
+            return true;
+        __result = sprite;
+        return false;
+    }
 }
 
 internal class AmmoTemplatePatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod() =>
-        typeof(AmmoTemplate).GetMethod("GetCachedReadonlyQualities", BindingFlags.Public | BindingFlags.Instance);
+        AccessTools.Method(typeof(AmmoTemplate), nameof(AmmoTemplate.GetCachedReadonlyQualities));
 
+    // 종류마다 목록을 처음 만들 때 한 번만 덧붙인다
     [PatchPrefix]
-    private static bool PatchPrefix(ref AmmoTemplate __instance) =>
-        __instance._cachedQualities is null;
+    private static void PatchPrefix(AmmoTemplate __instance, out bool __state) =>
+        __state = __instance._cachedQualities == null;
 
     [PatchPostfix]
-    private static void PatchPostfix(ref List<ItemAttribute> __result, ref AmmoTemplate __instance)
+    private static void PatchPostfix(AmmoTemplate __instance, bool __state)
     {
-        if (__result is null)
-            __result = __instance._cachedQualities;
-        else
+        if (__state)
             __instance.AddExtraAttributes();
     }
 }
 
-internal class ItemViewPatch : ModulePatch
+// 게임의 색칠 함수(UpdateColor)는 부르는 곳마다 풀려 들어가 있어 패치할 수 없다. 대신 칸이 배경색을 정하는 함수 뒤에 붙는다
+internal abstract class ItemViewColorPatch : ModulePatch
 {
-    private static readonly FieldInfo BackgroundColorField =
-        typeof(ItemView).GetField("BackgroundColor", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-
-    protected override MethodBase GetTargetMethod() =>
-        typeof(ItemView).GetMethod("UpdateColor", BindingFlags.Public | BindingFlags.Instance);
-
-    [PatchPrefix]
-    private static void PatchPrefix(ref ItemView __instance)
+    internal static void Colorize(ItemView view)
     {
-        if (!Plugin.Colorize || __instance.Item is not Ammo ammo || ammo.PenetrationPower <= 0)
+        if (!Plugin.Colorize || Il2.As<Ammo>(view.Item) is not { PenetrationPower: > 0 } ammo)
             return;
-        int armorClass = ammo.AmmoTemplate.GetPenetrationArmorClass();
-        BackgroundColorField.SetValue(__instance, Plugin.GetArmorClassColor(armorClass));
+        Color color = Plugin.GetArmorClassColor(ammo.AmmoTemplate.GetPenetrationArmorClass());
+        view.BackgroundColor = color;
+        view.OriginalBackgroundColor = color;
+        if (!view.Highlighted && !view.HighlightedGlobally)
+            view.ColorPanel.color = color;
     }
+}
+
+internal class GridItemViewPatch : ItemViewColorPatch
+{
+    protected override MethodBase GetTargetMethod() =>
+        AccessTools.DeclaredMethod(typeof(GridItemView), nameof(GridItemView.UpdateStaticInfo));
+
+    [PatchPostfix]
+    private static void PatchPostfix(GridItemView __instance) => Colorize(__instance);
+}
+
+internal class SelectableSlotItemViewPatch : ItemViewColorPatch
+{
+    protected override MethodBase GetTargetMethod() =>
+        AccessTools.DeclaredMethod(typeof(SelectableSlotItemView), nameof(SelectableSlotItemView.UpdateStaticInfo));
+
+    [PatchPostfix]
+    private static void PatchPostfix(SelectableSlotItemView __instance) => Colorize(__instance);
 }
 
 internal class EntityIconPatch : ModulePatch
 {
-    private static readonly FieldInfo ColorPanelField =
-        typeof(EntityIcon).GetField("_colorPanel", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-
     protected override MethodBase GetTargetMethod() =>
-        typeof(EntityIcon).GetMethod("Show", BindingFlags.Public | BindingFlags.Instance);
+        AccessTools.Method(typeof(EntityIcon), nameof(EntityIcon.Show));
 
     [PatchPostfix]
-    private static void PatchPostfix(ref EntityIcon __instance, Item item)
+    private static void PatchPostfix(EntityIcon __instance, Item item)
     {
-        if (!Plugin.Colorize || item is not Ammo ammo || ammo.PenetrationPower <= 0)
+        if (!Plugin.Colorize || Il2.As<Ammo>(item) is not { PenetrationPower: > 0 } ammo || __instance._colorPanel == null)
             return;
-        if (ColorPanelField.GetValue(__instance) is not Image image)
-            return;
-        int armorClass = ammo.AmmoTemplate.GetPenetrationArmorClass();
-        image.color = Plugin.GetArmorClassColor(armorClass);
+        __instance._colorPanel.color = Plugin.GetArmorClassColor(ammo.AmmoTemplate.GetPenetrationArmorClass());
     }
 }
 
@@ -144,12 +175,8 @@ internal class EntityIconPatch : ModulePatch
 // the two numbers that actually decide a purchase.
 internal class RagfairOfferItemViewPatch : ModulePatch
 {
-    // Caption is protected on GridItemView, two levels up from RagfairOfferItemView.
-    private static readonly FieldInfo CaptionField =
-        typeof(GridItemView).GetField("Caption", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-
     protected override MethodBase GetTargetMethod() =>
-        typeof(RagfairOfferItemView).GetMethod("UpdateInfo", BindingFlags.Public | BindingFlags.Instance);
+        AccessTools.DeclaredMethod(typeof(RagfairOfferItemView), nameof(RagfairOfferItemView.UpdateInfo));
 
     [PatchPostfix]
     private static void PatchPostfix(RagfairOfferItemView __instance)
@@ -157,22 +184,24 @@ internal class RagfairOfferItemViewPatch : ModulePatch
         // UpdateInfo has already switched the caption off for us, so anything that is not
         // ammo simply stays hidden - which is also what keeps pooled views from carrying a
         // stale overlay onto the next item they are reused for.
-        if (!Plugin.ShowFleaAmmoStats || !__instance.IsSearched)
+        // In this game build RagfairOfferItemView.UpdateInfo shares its native body with
+        // AssembleBuildItemView.UpdateInfo, so this postfix also runs for the build screen. Only touch real offer views.
+        if (!Il2.Is<RagfairOfferItemView>(__instance))
             return;
-        if (CaptionField?.GetValue(__instance) is not TextMeshProUGUI caption)
+        if (!Plugin.ShowFleaAmmoStats || !__instance.IsSearched || __instance.Caption == null)
             return;
-        if (GetAmmo(__instance.Item) is not Ammo ammo || ammo.PenetrationPower <= 0)
+        if (GetAmmo(__instance.Item) is not { PenetrationPower: > 0 } ammo)
             return;
-        caption.text = $"<color={Plugin.FleaAmmoStatsColor}>[{ammo.PenetrationPower}/{ammo.Damage}]</color>";
-        caption.gameObject.SetActive(true);
+        __instance.Caption.text = $"<color={Plugin.FleaAmmoStatsColor}>[{ammo.PenetrationPower}/{ammo.Damage}]</color>";
+        __instance.Caption.gameObject.SetActive(true);
     }
 
     // Most flea ammo is listed as packs, so read the round out of the box as well.
-    private static Ammo GetAmmo(Item item) => item switch
+    private static Ammo GetAmmo(Item item)
     {
-        Ammo ammo => ammo,
+        if (Il2.Is(item, out Ammo ammo))
+            return ammo;
         // GetItemAtPosition throws past the end of the stack, hence the count check.
-        AmmoBox box when box.Count > 0 => box.GetBulletAtPosition(0),
-        _ => null,
-    };
+        return Il2.Is(item, out AmmoBox box) && box.Count > 0 ? box.GetBulletAtPosition(0) : null;
+    }
 }

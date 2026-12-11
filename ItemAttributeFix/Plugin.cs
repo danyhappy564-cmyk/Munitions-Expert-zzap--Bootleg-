@@ -1,33 +1,28 @@
 using BepInEx;
-using EFT.InventoryLogic;
+using BepInEx.Unity.IL2CPP;
 using EFT.UI;
-using SPT.Reflection.Patching;
+using HarmonyLib;
 using System.Reflection;
 
 namespace IcyClawz.ItemAttributeFix;
 
-[BepInPlugin("com.IcyClawz.ItemAttributeFix", "IcyClawz.ItemAttributeFix", "1.7.0")]
-public class Plugin : BaseUnityPlugin
+[BepInPlugin("com.IcyClawz.ItemAttributeFix", "IcyClawz.ItemAttributeFix", "2.0.0")]
+[BepInDependency("com.sptushonka.core")]
+public class Plugin : BasePlugin
 {
-    private void Awake() =>
-        new CompactCharacteristicPanelPatch().Enable();
+    public override void Load() => new CompactCharacteristicPanelPatch().Enable();
 }
 
 internal class CompactCharacteristicPanelPatch : ModulePatch
 {
-    private static readonly FieldInfo ItemAttributeField =
-        typeof(CompactCharacteristicPanel).GetField("ItemAttribute", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-
-    private static readonly FieldInfo StringField =
-        typeof(CompactCharacteristicPanel).GetField("_dataForTooltip", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-
     protected override MethodBase GetTargetMethod() =>
-        typeof(CompactCharacteristicPanel).GetMethod("SetValues", BindingFlags.Public | BindingFlags.Instance);
-    
+        AccessTools.Method(typeof(CompactCharacteristicPanel), nameof(CompactCharacteristicPanel.SetValues));
+
     [PatchPostfix]
-    private static void PatchPostfix(ref CompactCharacteristicPanel __instance)
+    private static void PatchPostfix(CompactCharacteristicPanel __instance)
     {
-        if (ItemAttributeField.GetValue(__instance) is ItemAttribute attribute)
-            StringField.SetValue(__instance, attribute.FullStringValue());
+        var full = __instance.ItemAttribute?.FullStringValue;
+        if (full != null)
+            __instance._dataForTooltip = full.Invoke();
     }
 }

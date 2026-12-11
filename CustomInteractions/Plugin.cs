@@ -1,16 +1,17 @@
 using BepInEx;
+using BepInEx.Unity.IL2CPP;
 using EFT.InventoryLogic;
 using EFT.UI;
-using SPT.Reflection.Patching;
-using System.Linq;
+using HarmonyLib;
 using System.Reflection;
 
 namespace IcyClawz.CustomInteractions;
 
-[BepInPlugin("com.IcyClawz.CustomInteractions", "IcyClawz.CustomInteractions", "1.8.0")]
-public class Plugin : BaseUnityPlugin
+[BepInPlugin("com.IcyClawz.CustomInteractions", "IcyClawz.CustomInteractions", "2.0.0")]
+[BepInDependency("com.sptushonka.core")]
+public class Plugin : BasePlugin
 {
-    private void Awake()
+    public override void Load()
     {
         new ItemUiContextPatch().Enable();
         new InteractionButtonsContainerPatch().Enable();
@@ -20,19 +21,20 @@ public class Plugin : BaseUnityPlugin
 internal class ItemUiContextPatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod() =>
-        typeof(ItemUiContext).GetMethod("GetItemContextInteractions", BindingFlags.Public | BindingFlags.Instance);
+        AccessTools.Method(typeof(ItemUiContext), nameof(ItemUiContext.GetItemContextInteractions));
 
     [PatchPostfix]
-    private static void Postfix(ref ContextInteractions<EFT.InventoryLogic.EItemInfoButton> __result,
-        ref ItemUiContext __instance, DragItemContext itemContext)
+    private static void Postfix(ContextInteractions<EItemInfoButton> __result, ItemUiContext __instance, ItemContext itemContext)
     {
+        if (__result == null || itemContext?.Item == null)
+            return;
         foreach (var provider in CustomInteractionsManager.Providers)
         {
             var interactions = provider.GetCustomInteractions(__instance, itemContext.ViewType, itemContext.Item);
             if (interactions is null)
                 continue;
-            foreach (CustomInteractionImpl impl in interactions.Select(interaction => interaction.Impl))
-                __result.AddCustomInteraction(impl);
+            foreach (CustomInteraction interaction in interactions)
+                __result._dynamicInteractions[interaction.Impl.Key] = interaction.Impl.ToGame();
         }
     }
 }
@@ -40,16 +42,14 @@ internal class ItemUiContextPatch : ModulePatch
 internal class InteractionButtonsContainerPatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod() =>
-        typeof(InteractionButtonsContainer).GetMethod("CreateDynamicContextButton", BindingFlags.Public | BindingFlags.Instance);
+        AccessTools.Method(typeof(InteractionButtonsContainer), nameof(InteractionButtonsContainer.CreateDynamicContextButton));
 
     [PatchPrefix]
-    private static bool Prefix(ref InteractionButtonsContainer __instance, DynamicContextInteraction interaction)
+    private static bool Prefix(InteractionButtonsContainer __instance, DynamicContextInteraction interaction)
     {
-        if (interaction is CustomInteractionImpl impl)
-        {
-            __instance.AddCustomButton(impl);
-            return false;
-        }
-        return true;
+        if (!CustomInteractionImpl.TryGet(interaction.Key, out CustomInteractionImpl impl))
+            return true;
+        __instance.AddCustomButton(impl);
+        return false;
     }
 }

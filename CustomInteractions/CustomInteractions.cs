@@ -1,14 +1,13 @@
 using Comfort.Common;
 using EFT.InventoryLogic;
 using EFT.UI;
-using JetBrains.Annotations;
+using Il2CppInterop.Runtime;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using UnityEngine;
 
-using EmptyInteractionsAbstractClass = EFT.UI.BaseEmptyContextInteractions;
+using EmptyInteractions = EFT.UI.ContextInteractions<EFT.UI.BaseEmptyContextInteractions.EEmptyEnum>;
 
 namespace IcyClawz.CustomInteractions;
 
@@ -30,7 +29,7 @@ public static class CustomInteractionsManager
 
 public class CustomInteraction(ItemUiContext context)
 {
-    internal readonly CustomInteractionImpl Impl = new(context, UnityEngine.Random.Range(0, int.MaxValue).ToString("x4"));
+    internal readonly CustomInteractionImpl Impl = new(context);
 
     public Func<string> Caption { get => Impl.Caption; set => Impl.Caption = value; }
     public Func<Sprite> Icon { get => Impl.Icon; set => Impl.Icon = value; }
@@ -40,125 +39,94 @@ public class CustomInteraction(ItemUiContext context)
     public Func<string> Error { get => Impl.Error; set => Impl.Error = value; }
 }
 
-internal sealed class CustomInteractionImpl(ItemUiContext context, string id) : DynamicContextInteraction(id, id, null)
+// 게임 쪽 메뉴 항목에는 열쇠만 넣고, 나머지(글자·동작·하위 메뉴)는 여기 C# 쪽에 둔다
+internal sealed class CustomInteractionImpl(ItemUiContext context)
 {
-    // Action_0 on 4.0, where CustomInteractions.Prepatch had to widen it before this
-    // subclass could assign it. 4.1 ships it public and writable, and the base constructor
-    // is called with an explicit null above, so the prepatcher has nothing left to do.
+    private const int MaxLive = 512;
+    private static readonly Dictionary<string, CustomInteractionImpl> Live = [];
+    private static readonly Queue<string> Order = [];
+    private static long _next;
+
     internal readonly ItemUiContext Context = context;
+    internal readonly string Key = $"IcyClawz.CustomInteractions.{_next++}";
 
     public Func<string> Caption { get; set; }
-    public new Func<Sprite> Icon { get; set; }
-    public Action Action { get => _callback; set => _callback = value; }
+    public Func<Sprite> Icon { get; set; }
+    public Action Action { get; set; }
     public Func<IEnumerable<CustomInteraction>> SubMenu { get; set; }
     public Func<bool> Enabled { get; set; }
     public Func<string> Error { get; set; }
 
     public bool IsInteractive() => Enabled?.Invoke() ?? true;
-}
 
-internal sealed class CustomInteractionsImpl(ItemUiContext context) : EmptyInteractionsAbstractClass(context)
-{
-    public IEnumerable<CustomInteractionImpl> CustomInteractions => DynamicInteractions.OfType<CustomInteractionImpl>();
-    public override bool HasIcons => CustomInteractions.Any(interaction => interaction.Icon is not null);
-}
+    internal static bool TryGet(string key, out CustomInteractionImpl impl)
+    {
+        impl = null;
+        return key != null && Live.TryGetValue(key, out impl);
+    }
 
-internal static class AbstractInteractionsExtensions
-{
-    // Dictionary_0 on 4.0.
-    private static Dictionary<string, DynamicContextInteraction> GetDynamicInteractions<T>(this ContextInteractions<T> instance) where T : struct, Enum =>
-        typeof(ContextInteractions<T>).GetField("_dynamicInteractions", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-            .GetValue(instance) as Dictionary<string, DynamicContextInteraction>;
-
-    public static void AddCustomInteraction<T>(this ContextInteractions<T> instance, CustomInteractionImpl impl) where T : struct, Enum =>
-        instance.GetDynamicInteractions()[impl.Key] = impl;
+    internal DynamicContextInteraction ToGame()
+    {
+        if (Live.TryAdd(Key, this))
+        {
+            Order.Enqueue(Key);
+            if (Order.Count > MaxLive)
+                Live.Remove(Order.Dequeue());
+        }
+        return new DynamicContextInteraction(Key, Key, null, null, null, null);
+    }
 }
 
 internal static class InteractionButtonsContainerExtensions
 {
-    private static readonly FieldInfo ButtonsContainerField =
-        typeof(InteractionButtonsContainer).GetField("_buttonsContainer", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-
-    private static RectTransform GetButtonsContainer(this InteractionButtonsContainer instance) =>
-        ButtonsContainerField.GetValue(instance) as RectTransform;
-
-    private static readonly FieldInfo ButtonTemplateField =
-        typeof(InteractionButtonsContainer).GetField("_buttonTemplate", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-
-    private static SimpleContextMenuButton GetButtonTemplate(this InteractionButtonsContainer instance) =>
-        ButtonTemplateField.GetValue(instance) as SimpleContextMenuButton;
-
-    private static readonly FieldInfo CurrentButtonField =
-        typeof(InteractionButtonsContainer).GetField("_subMenuButton", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-
-    private static void SetCurrentButton(this InteractionButtonsContainer instance, SimpleContextMenuButton button) =>
-        CurrentButtonField.SetValue(instance, button);
-
-    // 4.0 had these as two differently named methods, method_0<T> and method_1. 4.1 gave
-    // both the same real name, so a lookup by name alone now throws AmbiguousMatchException
-    // and takes the whole class down with it. Spell the signature out.
-    private static readonly MethodInfo CreateButtonMethod =
-        typeof(InteractionButtonsContainer).GetMethod("CreateContextButton",
-            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null,
-            [
-                typeof(string), typeof(string), typeof(SimpleContextMenuButton), typeof(RectTransform),
-                typeof(Sprite), typeof(Action), typeof(Action), typeof(bool), typeof(bool)
-            ], null);
-
-    private static SimpleContextMenuButton CreateButton(this InteractionButtonsContainer instance,
-        string key, string caption, SimpleContextMenuButton template, RectTransform container,
-        [CanBeNull] Sprite sprite, [CanBeNull] Action onButtonClicked, [CanBeNull] Action onMouseHover,
-        bool subMenu = false, bool autoClose = true) =>
-        (SimpleContextMenuButton)CreateButtonMethod.Invoke(instance, [
-            key, caption, template, container, sprite, onButtonClicked, onMouseHover, subMenu, autoClose
-        ]);
-
-    private static readonly MethodInfo CloseSubMenuMethod =
-        typeof(InteractionButtonsContainer).GetMethod("CloseSubMenu", BindingFlags.Public | BindingFlags.Instance);
-
-    private static void CloseSubMenu(this InteractionButtonsContainer instance) =>
-        CloseSubMenuMethod.Invoke(instance, null);
-
-    private static readonly MethodInfo AddButtonMethod =
-        typeof(InteractionButtonsContainer).GetMethod("BindButton", BindingFlags.Public | BindingFlags.Instance);
-
-    private static void AddButton(this InteractionButtonsContainer instance, SimpleContextMenuButton button) =>
-        AddButtonMethod.Invoke(instance, [button]);
-
     public static void AddCustomButton(this InteractionButtonsContainer instance, CustomInteractionImpl impl)
     {
         bool isInteractive = impl.IsInteractive();
-        IEnumerable<CustomInteraction> subMenu = impl.SubMenu?.Invoke();
+        List<CustomInteraction> subMenu = impl.SubMenu?.Invoke()?.ToList();
         SimpleContextMenuButton button = null;
-        button = instance.CreateButton(
+        button = instance.CreateContextButton(
             impl.Key,
             impl.Caption?.Invoke() ?? "",
-            instance.GetButtonTemplate(),
-            instance.GetButtonsContainer(),
+            instance._buttonTemplate,
+            instance._buttonsContainer,
             impl.Icon?.Invoke(),
-            () =>
+            (Action)(() =>
             {
                 if (isInteractive)
-                    impl.Execute();
-            },
-            () =>
+                    impl.Action?.Invoke();
+            }),
+            (Action)(() =>
             {
-                instance.SetCurrentButton(button);
+                instance._subMenuButton = button;
                 instance.CloseSubMenu();
-                if (isInteractive && subMenu != null)
+                if (isInteractive && subMenu is { Count: > 0 })
                 {
-                    CustomInteractionsImpl subInteractions = new CustomInteractionsImpl(impl.Context);
-                    foreach (CustomInteractionImpl subImpl in subMenu.Select(item => item.Impl))
-                        subInteractions.AddCustomInteraction(subImpl);
+                    EmptyInteractions subInteractions = CreateEmptyInteractions(impl.Context);
+                    foreach (CustomInteraction sub in subMenu)
+                        subInteractions._dynamicInteractions[sub.Impl.Key] = sub.Impl.ToGame();
                     instance.SetSubInteractions(subInteractions);
                 }
-            },
-            subMenu?.Any() ?? false,
+            }),
+            subMenu is { Count: > 0 },
             false
         );
         button.SetButtonInteraction(
             isInteractive ? SuccessfulResult.New : new FailedResult(impl.Error?.Invoke() ?? "", 0)
         );
-        instance.AddButton(button);
+        instance.BindButton(button);
+    }
+
+    // 항목이 하나도 없는 메뉴 자료. 부모 클래스는 추상이라 만들 수 없어서, 아이콘 없는 빈 메뉴로 쓸 수 있는 채팅 메뉴 객체를
+    // 만들되 채팅 쪽 생성자(서버 목록 요청) 대신 부모 생성자만 부른다
+    private static unsafe EmptyInteractions CreateEmptyInteractions(ItemUiContext context)
+    {
+        IntPtr instance = IL2CPP.il2cpp_object_new(Il2CppClassPointerStore<ChatContextInteractions>.NativeClassPtr);
+        IntPtr constructor = IL2CPP.il2cpp_class_get_method_from_name(Il2CppClassPointerStore<BaseEmptyContextInteractions>.NativeClassPtr, ".ctor", 1);
+        IntPtr argument = IL2CPP.Il2CppObjectBaseToPtr(context);
+        var result = new EmptyInteractions(instance);
+        IntPtr exception = IntPtr.Zero;
+        IL2CPP.il2cpp_runtime_invoke(constructor, instance, (void**)&argument, ref exception);
+        Il2CppException.RaiseExceptionIfNecessary(exception);
+        return result;
     }
 }

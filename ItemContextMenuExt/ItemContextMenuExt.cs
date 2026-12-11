@@ -4,50 +4,39 @@ using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.Utilities;
 using IcyClawz.CustomInteractions;
+using Il2CppInterop.Runtime;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 
-using ILightTemplate = EFT.InventoryLogic.ILightComponentTemplate;
-using ISightTemplate = EFT.InventoryLogic.ISightComponentTemplate;
 using GlobalEvents = EFT.UI.BaseContextInteractions;
 
 namespace IcyClawz.ItemContextMenuExt;
 
-internal static class SightComponentExtensions
-{
-    public static int[] GetScopeCalibrationDistances(this SightComponent instance, int scopeIndex) =>
-        ((ISightTemplate)instance.Item.Template).CalibrationDistances[scopeIndex];
-
-    public static float[] GetScopeZooms(this SightComponent instance, int scopeIndex) =>
-        ((ISightTemplate)instance.Item.Template).Zooms[scopeIndex];
-}
-
-internal static class LightComponentExtensions
-{
-    public static int GetModesCount(this LightComponent instance) =>
-        ((ILightTemplate)instance.Item.Template).ModesCount;
-}
-
 internal sealed class CustomInteractionsProvider : ICustomInteractionsProvider
 {
     private const string IconsPrefix = "Characteristics/Icons/";
-    private static StaticIcons StaticIcons => EFTHardSettings.Instance.StaticIcons;
+    private static Sprite GetIcon(EItemAttributeId id) =>
+        EFTHardSettings.Instance.StaticIcons.GetAttributeIcon(Il2CppSystem.Enum.ToObject(Il2CppType.Of<EItemAttributeId>(), (int)id).Cast<Il2CppSystem.Enum>());
+
+    private static int GetModesCount(LightComponent component) =>
+        Il2.As<LightLaserTemplate>(component.Item.Template)?.ModesCount ?? 1;
 
     public IEnumerable<CustomInteraction> GetCustomInteractions(ItemUiContext context, EItemViewType viewType, Item item)
     {
         if (viewType is EItemViewType.Inventory)
         {
             FireModeComponent fireModeComponent = item.GetItemComponent<FireModeComponent>();
-            if (fireModeComponent is not null)
+            if (fireModeComponent != null)
                 return GetFireModeInteractions(context, fireModeComponent);
 
             SightComponent sightComponent = item.GetItemComponent<SightComponent>();
-            if (sightComponent is not null)
+            if (sightComponent != null)
                 return GetSightInteractions(context, sightComponent);
 
             LightComponent lightComponent = item.GetItemComponent<LightComponent>();
-            if (lightComponent is not null)
+            if (lightComponent != null)
                 return GetLightInteractions(context, lightComponent);
         }
         return [];
@@ -60,7 +49,7 @@ internal sealed class CustomInteractionsProvider : ICustomInteractionsProvider
             yield return new(context)
             {
                 Caption = () => "Firing mode",
-                Icon = () => StaticIcons.GetAttributeIcon(EItemAttributeId.Weapon),
+                Icon = () => GetIcon(EItemAttributeId.Weapon),
                 SubMenu = () => GetFireModeSubInteractions(context, component),
             };
         }
@@ -68,7 +57,7 @@ internal sealed class CustomInteractionsProvider : ICustomInteractionsProvider
 
     private IEnumerable<CustomInteraction> GetFireModeSubInteractions(ItemUiContext context, FireModeComponent component)
     {
-        foreach (Weapon.EFireMode fireMode in component.AvailableEFireModes)
+        foreach (Weapon.EFireMode fireMode in component.AvailableEFireModes.ToArray())
         {
             yield return new(context)
             {
@@ -90,7 +79,7 @@ internal sealed class CustomInteractionsProvider : ICustomInteractionsProvider
             yield return new(context)
             {
                 Caption = () => "Active scope",
-                Icon = () => StaticIcons.GetAttributeIcon(EItemAttributeId.EncodeState),
+                Icon = () => GetIcon(EItemAttributeId.EncodeState),
                 SubMenu = () => GetScopeIndexSubInteractions(context, component),
             };
         }
@@ -99,7 +88,7 @@ internal sealed class CustomInteractionsProvider : ICustomInteractionsProvider
             yield return new(context)
             {
                 Caption = () => "Active mode",
-                Icon = () => StaticIcons.GetAttributeIcon(EItemAttributeId.EncodeState),
+                Icon = () => GetIcon(EItemAttributeId.EncodeState),
                 SubMenu = () => GetScopeModeSubInteractions(context, component),
             };
         }
@@ -108,7 +97,7 @@ internal sealed class CustomInteractionsProvider : ICustomInteractionsProvider
             yield return new(context)
             {
                 Caption = () => "Zero distance",
-                Icon = () => StaticIcons.GetAttributeIcon(EItemAttributeId.EncodeState),
+                Icon = () => GetIcon(EItemAttributeId.EncodeState),
                 SubMenu = () => GetScopeCalibSubInteractions(context, component),
             };
         }
@@ -134,10 +123,10 @@ internal sealed class CustomInteractionsProvider : ICustomInteractionsProvider
     private IEnumerable<CustomInteraction> GetScopeModeSubInteractions(ItemUiContext context, SightComponent component)
     {
         int scopeIndex = component.SelectedScope;
-        float[] scopeZooms = component.GetScopeZooms(scopeIndex);
+        float[] scopeZooms = Il2.As<SightModTemplate>(component.Item.Template)?.Zooms[scopeIndex]?.ToArray() ?? [];
         foreach (int scopeMode in Enumerable.Range(0, component.GetScopeModesCount(scopeIndex)))
         {
-            float scopeZoom = scopeZooms.Length > 0 ? scopeZooms[scopeMode] : 0f;
+            float scopeZoom = scopeMode < scopeZooms.Length ? scopeZooms[scopeMode] : 0f;
             yield return new(context)
             {
                 Caption = () => $"Mode {scopeMode + 1} ({scopeZoom}x)",
@@ -183,12 +172,12 @@ internal sealed class CustomInteractionsProvider : ICustomInteractionsProvider
                 GlobalEvents.RequestGlobalRedraw();
             },
         };
-        if (component.GetModesCount() > 1)
+        if (GetModesCount(component) > 1)
         {
             yield return new(context)
             {
                 Caption = () => "Active mode",
-                Icon = () => StaticIcons.GetAttributeIcon(EItemAttributeId.EncodeState),
+                Icon = () => GetIcon(EItemAttributeId.EncodeState),
                 SubMenu = () => GetLightModeSubInteractions(context, component),
             };
         }
@@ -196,7 +185,7 @@ internal sealed class CustomInteractionsProvider : ICustomInteractionsProvider
 
     private IEnumerable<CustomInteraction> GetLightModeSubInteractions(ItemUiContext context, LightComponent component)
     {
-        foreach (int lightMode in Enumerable.Range(0, component.GetModesCount()))
+        foreach (int lightMode in Enumerable.Range(0, GetModesCount(component)))
         {
             yield return new(context)
             {
@@ -214,16 +203,20 @@ internal sealed class CustomInteractionsProvider : ICustomInteractionsProvider
 
 internal static class ComponentUtils
 {
-    public static void SetFireMode(FireModeComponent component, Weapon.EFireMode fireMode)
+    private static Player.FirearmController FirearmInHands()
     {
         Player player = GamePlayerOwner.MyPlayer;
+        return player != null ? Il2.As<Player.FirearmController>(player.HandsController) : null;
+    }
 
-        if (player is not null && player.HandsController is Player.FirearmController fc && component.Item == fc.Item)
+    public static void SetFireMode(FireModeComponent component, Weapon.EFireMode fireMode)
+    {
+        if (FirearmInHands() is { } fc && Il2.Same(component.Item, fc.Item))
         {
             if (fc.Item.MalfState.State is not Weapon.EMalfunctionState.None)
             {
                 fc.FirearmsAnimator.MisfireSlideUnknown(false);
-                player.InventoryController.ExamineMalfunction(fc.Item, false);
+                GamePlayerOwner.MyPlayer.InventoryController.ExamineMalfunction(fc.Item, false);
                 return;
             }
 
@@ -271,11 +264,9 @@ internal static class ComponentUtils
 
     private static void SetScopeState(SightComponent component, ScopeState scopeState)
     {
-        Player player = GamePlayerOwner.MyPlayer;
-
-        if (player is not null && player.HandsController is Player.FirearmController fc && component.Item.IsChildOf(fc.Item))
+        if (FirearmInHands() is { } fc && component.Item.IsChildOf(fc.Item))
         {
-            fc.SetScopeMode([scopeState]);
+            fc.SetScopeMode(new Il2CppReferenceArray<ScopeState>([scopeState]));
             return;
         }
 
@@ -307,22 +298,21 @@ internal static class ComponentUtils
 
     private static void SetLightState(LightComponent component, LightsState lightState)
     {
-        Player player = GamePlayerOwner.MyPlayer;
-
-        if (player is not null && player.HandsController is Player.FirearmController fc && component.Item.IsChildOf(fc.Item))
+        if (FirearmInHands() is { } fc && component.Item.IsChildOf(fc.Item))
         {
-            fc.SetLightsState([lightState]);
+            fc.SetLightsState(new Il2CppReferenceArray<LightsState>([lightState]));
             return;
         }
 
         component.IsActive = lightState.IsActive;
         component.SelectedMode = lightState.LightMode;
 
-        if (player is not null)
+        Player player = GamePlayerOwner.MyPlayer;
+        if (player != null)
         {
             foreach (TacticalComboVisualController tcvc in player.GetComponentsInChildren<TacticalComboVisualController>())
             {
-                if (ReferenceEquals(tcvc.LightMod, component))
+                if (Il2.Same(tcvc.LightMod, component))
                 {
                     tcvc.UpdateBeams();
                     break;

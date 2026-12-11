@@ -1,19 +1,21 @@
 using BepInEx;
 using BepInEx.Configuration;
+using BepInEx.Unity.IL2CPP;
 using EFT.UI;
 using IcyClawz.CustomInteractions;
-using SPT.Reflection.Patching;
+using HarmonyLib;
 using System.Reflection;
 
 namespace IcyClawz.ItemContextMenuExt;
 
-[BepInPlugin("com.IcyClawz.ItemContextMenuExt", "IcyClawz.ItemContextMenuExt", "1.8.0")]
+[BepInPlugin("com.IcyClawz.ItemContextMenuExt", "IcyClawz.ItemContextMenuExt", "2.0.0")]
+[BepInDependency("com.sptushonka.core")]
 [BepInDependency("com.IcyClawz.CustomInteractions")]
-public class Plugin : BaseUnityPlugin
+public class Plugin : BasePlugin
 {
     private static ConfigEntry<float> ScaleConfig { get; set; }
 
-    private void Awake()
+    public override void Load()
     {
         const string SECTION = "Item Context Menu";
         ScaleConfig = Config.Bind(SECTION, "Scale", 1f);
@@ -27,9 +29,9 @@ public class Plugin : BaseUnityPlugin
 internal class ItemUiContextPatch : ModulePatch
 {
     protected override MethodBase GetTargetMethod() =>
-        typeof(ItemUiContext).GetMethod("ShowContextMenu", BindingFlags.Public | BindingFlags.Instance);
+        AccessTools.Method(typeof(ItemUiContext), nameof(ItemUiContext.ShowContextMenu));
 
     [PatchPostfix]
-    private static void Postfix(ref ItemUiContext __instance) =>
-        __instance.ContextMenu.Transform.localScale = new(Plugin.Scale, Plugin.Scale);
+    private static void Postfix(ItemUiContext __instance) =>
+        __instance.ContextMenu.Transform.localScale = new(Plugin.Scale, Plugin.Scale, 1f);
 }
