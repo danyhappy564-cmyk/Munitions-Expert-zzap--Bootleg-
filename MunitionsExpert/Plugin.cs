@@ -96,12 +96,30 @@ internal class StaticIconsPatch : ModulePatch
     [PatchPrefix]
     private static bool PatchPrefix(ref Sprite __result, Il2CppSystem.Enum id)
     {
-        Sprite sprite = id == null ? null : IconCache.Get(id.Unbox<int>());
-        if (sprite == null)
+        // The id arrives boxed as EItemAttributeId, not Int32: Unbox<int>() threw here, the
+        // exception escaped into the game's icon lookup and every attribute icon it asked for
+        // came back empty - drawn as a plain white square (flea offer durability, examine rows).
+        // Unbox as the enum it is, and never let a failure here take the game's own icon away.
+        try
+        {
+            Sprite sprite = id == null ? null : IconCache.Get((int)id.Unbox<EItemAttributeId>());
+            if (sprite == null)
+                return true;
+            __result = sprite;
+            return false;
+        }
+        catch (Exception ex)
+        {
+            if (!_failed)
+            {
+                _failed = true;
+                Plugin.Log?.LogError($"Attribute icon lookup failed, using the game's icons: {ex.Message}");
+            }
             return true;
-        __result = sprite;
-        return false;
+        }
     }
+
+    private static bool _failed;
 }
 
 internal class AmmoTemplatePatch : ModulePatch
