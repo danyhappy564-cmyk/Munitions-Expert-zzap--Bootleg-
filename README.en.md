@@ -29,6 +29,8 @@ The full changelog (2 entries) is in the [`changelog/`](changelog/) folder, 10 p
 
 **Current target: SPT 5.0**
 
+On SPT 4.1, use the [previous release (4.1)](https://github.com/danyhappy564-cmyk/Munitions-Expert-zzap--Bootleg-/releases/tag/4.1). Its source is on the [`4.1` branch](https://github.com/danyhappy564-cmyk/Munitions-Expert-zzap--Bootleg-/tree/refs/heads/4.1).
+
 Original: [IcyClawz/ClientMods](https://github.com/IcyClawz/ClientMods). The flea market ammo label was added in this fork.
 
 ## What is included
